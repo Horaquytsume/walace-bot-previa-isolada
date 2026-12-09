@@ -1590,7 +1590,7 @@ if(avatarWrap){
    =========================================================== */
 var voice=null,SS=window.speechSynthesis,SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 var AC=null,activeRec=null,startTimer=null,speechToken=0,speechTimers=[],audioUnlocked=false,mp3Played=false,sfxPlayed=false,ttsPlayed=false;
-var lastSpoken="Hello! I am Walace Bot.";
+var lastSpoken="";
 
 function clearSpeechTimers(){
  for(var i=0;i<speechTimers.length;i++)clearTimeout(speechTimers[i]);
@@ -2152,7 +2152,7 @@ function menu(){
  });
  view.innerHTML=resumeHtml+'<div class="lib-card"><input id="lessonSearch" class="search-in" type="search" placeholder="🔍 Buscar lição…" aria-label="Buscar lições"><div class="acts"><button type="button" id="bNextPending" class="soft">⏭ Próxima lição pendente</button></div></div>'+pathHtml;
  view.querySelectorAll(".menu button").forEach(function(b){
-  b.onclick=function(){playSfx("click");start(+b.dataset.i)};
+  b.onclick=function(){start(+b.dataset.i)};
  });
  var lessonSearch=$("#lessonSearch");
  lessonSearch.oninput=function(){
@@ -2169,9 +2169,9 @@ function menu(){
  $("#bNextPending").onclick=function(){
   var i=LESSONS.findIndex(function(lesson){return !doneLessons[lesson.t]});
   if(i<0){talk("Todas as lições já foram concluídas. Muito bem!");return}
-  playSfx("click");start(i);
+  start(i);
  };
- if(saved)$("#bResume").onclick=function(){playSfx("click");resumeLesson(saved)};
+ if(saved)$("#bResume").onclick=function(){resumeLesson(saved)};
 }
 
 function start(i){
@@ -2266,7 +2266,7 @@ function good(msg,cueKey){
 
 function oops(msg,cueKey){
  mood("oops");
- if(cueKey){cancelSpeechForLessonCue();playLessonCue(cueKey)}else playSfx("oops");
+ cancelSpeechForLessonCue();playLessonCue(cueKey||"reveal");
  spawnFx("oops");
  talk(msg||"Ops! Quase lá — sem problema, tente outra vez!");
 }
@@ -2686,7 +2686,7 @@ $("#cSfx").onchange=function(){cfg.sfx=this.checked;save();updateDiag();if(cfg.s
 $("#cNat").onchange=function(){cfg.naturalVoice=this.checked;save()};
 $("#sVoice").onchange=function(){cfg.vname=this.value;save();pick()};
 
-$("#bTest").onclick=function(){ac();mood("");sts("Testando voz…");say("Hello! I am Walace Bot. Let us learn English together!")};
+$("#bTest").onclick=function(){ac();mood("");sts("Testando gravação de início…");playLessonCue("start")};
 $("#bTestMp3").onclick=function(){
  ac();mood("");sts("Tocando MP3 embutido…");
  speechToken++;
@@ -2696,19 +2696,17 @@ $("#bTestMp3").onclick=function(){
 $("#bTestErr").onclick=function(){
  ac();
  oops("Ops! Olha minha nova reação de erro com a mão na cabeça!");
- say("Oops! Almost there. Try again!");
 };
 
 /* Quick Stage Pills */
 $("#qSpeak").onclick=function(){
  ac();
  if(curMood==="oops")mood("");
- say(lastSpoken||"Hello! I am Walace Bot.");
+ if(lastSpoken)say(lastSpoken);else playLessonCue("start");
 };
 $("#qOops").onclick=function(){
  ac();
  oops("Ops! Quase lá! Quando alguém errar, eu coloco a mão na cabeça assim.");
- say("Oops! Almost there. Try again!");
 };
 $("#qAudio").onclick=function(){
  ac();
@@ -2716,7 +2714,7 @@ $("#qAudio").onclick=function(){
  mood("happy",true);
  spawnFx("happy");
  talk("Testando o áudio. Toque em qualquer lição ou ficha para ouvir.");
- say("Hello!");
+ playLessonCue("start");
  updateDiag();
 };
 
@@ -2768,11 +2766,10 @@ $("#bRst").onclick=function(){
 /* Avatar click & keyboard greeting */
 function greet(){
  ac();
- playSfx("wave");
  mood("",true);
  spawnFx("wave");
- talk("Olá! Eu sou o Walace Bot! Vamos praticar inglês juntos?");
- say("Hello! I am Walace Bot.");
+ talk("Vamos estudar inglês juntos?");
+ playLessonCue("start");
 }
 robot.onclick=greet;
 robot.onkeydown=function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();greet()}};
