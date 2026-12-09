@@ -1343,10 +1343,10 @@ body[data-motion="none"] .avatar.talk .eq span{height:12px}
 (function(){
 'use strict';
 var $=function(s){return document.querySelector(s)};
-/* Lock seguro de sessão. Não liberar ao ficar oculta: callbacks assíncronos da lição
-   podem sobreviver à troca de aba e gravar depois; só pagehide encerra a sessão.
-   Web Locks é o único árbitro; localStorage não tem CAS. */
- var TAB_LOCK='walace-bot-previa-isolada-storage-exclusive-20261209-v1',tabOwnsLock=false,tabLockState='waiting',tabExternalChange=false,tabRelease=null,tabLockEpoch=0,tabLockAttempting=false,storageFatal=false;
+/* Lock seguro de sessão. Ao ocultar ou encerrar a página, invalida callbacks,
+   cancela timers e áudio e só então libera o lock. Web Locks é o único árbitro;
+   localStorage não tem CAS. */
+ var TAB_LOCK='walace-bot-previa-isolada-storage-exclusive-20261209-v1',tabOwnsLock=false,tabLockState='waiting',tabExternalChange=false,tabRelease=null,tabLockEpoch=0,tabLockAttempting=false,storageFatal=false,tabLockRetryTimer=null;
  var lockNotice=document.getElementById('tabLockNotice'),lockMessage=document.getElementById('tabLockMessage');
  var lockRetry=document.createElement('button');lockRetry.type='button';lockRetry.textContent='Tentar novamente';lockRetry.style.cssText='display:block;margin:14px auto 0;padding:10px 18px;font:inherit;font-weight:700;border-radius:10px;cursor:pointer';
  if(lockNotice)lockNotice.querySelector('div').appendChild(lockRetry);
@@ -1354,8 +1354,8 @@ var $=function(s){return document.querySelector(s)};
   if(!lockNotice)return;
   lockNotice.hidden=tabOwnsLock;
   var app=document.querySelector('main');if(app){app.inert=!tabOwnsLock;app.setAttribute('aria-hidden',tabOwnsLock?'false':'true')}
-  lockMessage.textContent=tabLockState==='owned'?'Bloqueio exclusivo ativo; esta aba pode ser usada com segurança.':tabLockState==='storage-error'?'Não foi possível validar todos os dados salvos. Edição bloqueada para preservar o progresso; corrija o armazenamento antes de tentar novamente.':tabLockState==='waiting'?'Outra aba está usando os dados. Esta tela permanece em somente leitura; feche a outra aba ou tente novamente.':tabLockState==='unsupported'?'Este navegador não oferece Web Locks. Edição e gravação estão bloqueadas para proteger seus dados.':tabLockState==='conflict'?'Foi detectada uma gravação externa/aba antiga. Esta sessão foi bloqueada; feche outras versões e recarregue para conferir.':'Não foi possível obter o bloqueio seguro. Esta sessão está em somente leitura.';
-  lockRetry.hidden=!(tabLockState==='waiting'||tabLockState==='error')||tabLockAttempting;
+  lockMessage.textContent=tabLockState==='owned'?'Bloqueio exclusivo ativo; esta aba pode ser usada com segurança.':tabLockState==='storage-error'?'Não foi possível ler/validar o armazenamento. A edição foi bloqueada e nenhum dado foi apagado. Confira espaço/permissões; recarregue somente depois de verificar seus dados.':tabLockState==='checking'?'Verificando o bloqueio agora… Se outra aba ainda estiver usando esta versão, esta tela continuará bloqueada.':tabLockState==='waiting'?'O bloqueio está ocupado por outra aba/sessão. Feche a outra aba desta mesma versão; esta tela tentará de novo automaticamente em até 3 segundos. Você também pode tocar em “Tentar novamente”. O botão não força nem rouba o bloqueio.':tabLockState==='unsupported'?'Este navegador não oferece Web Locks. Edição e gravação estão bloqueadas para proteger seus dados.':tabLockState==='conflict'?'Foi detectada uma gravação externa, limpeza do armazenamento ou aba antiga. Esta sessão foi bloqueada; os dados não foram apagados por esta proteção. Feche outras versões e recarregue para conferir.':'Não foi possível obter o bloqueio seguro. Esta sessão está em somente leitura.';
+  lockRetry.hidden=!(tabLockState==='waiting'||tabLockState==='checking'||tabLockState==='error');lockRetry.disabled=tabLockAttempting;lockRetry.textContent=tabLockAttempting?'Verificando…':'Tentar novamente';
  }
  function requireTabLock(){if(storageFatal||!tabOwnsLock)throw Error(storageFatal?'Gravação bloqueada após falha de validação; confira os dados salvos.':'Gravação bloqueada: esta aba não detém o bloqueio exclusivo.')}
  /* Intercepta todas as APIs Storage mutáveis usadas pelo app. */
@@ -1389,39 +1389,56 @@ var $=function(s){return document.querySelector(s)};
   var resumeRaw=localStorage.getItem('walace-lesson-resume-v1');if(resumeRaw&&!readResume())throw Error('Retomada salva inválida');
   cfg=fresh;stars=nextStars;doneLessons=nd;reviewData=nextReview;reviewStorageOK=true;
  }
+ function clearLockRetryTimer(){if(tabLockRetryTimer!==null){nativeTimers.clearTimeout(tabLockRetryTimer);tabLockRetryTimer=null}}
+ function canAutoRetryLock(){return !storageFatal&&!tabExternalChange&&!tabOwnsLock&&!tabLockAttempting&&tabLockState==='waiting'&&document.visibilityState==='visible'}
+ function scheduleLockRetry(){
+  if(!canAutoRetryLock()||tabLockRetryTimer!==null)return;
+  tabLockRetryTimer=nativeTimers.setTimeout(function(){tabLockRetryTimer=null;if(canAutoRetryLock())startTabLock()},3000);
+ }
  function startTabLock(){
+  clearLockRetryTimer();
   if(storageFatal){tabOwnsLock=false;tabLockState='storage-error';paintLock();return}
   if(tabExternalChange){tabOwnsLock=false;tabLockState='conflict';paintLock();return}
   if(!navigator.locks||typeof navigator.locks.request!=='function'){tabOwnsLock=false;tabLockState='unsupported';paintLock();return}
   if(document.visibilityState==='hidden'||tabLockAttempting||tabOwnsLock)return;
-  tabLockState='waiting';tabLockAttempting=true;paintLock();var epoch=++tabLockEpoch;
-  /* ifAvailable gives a finite attempt instead of leaving an unbounded queued request. */
-  navigator.locks.request(TAB_LOCK,{mode:'exclusive',ifAvailable:true},function(lock){
+  tabLockState='checking';tabLockAttempting=true;paintLock();var epoch=++tabLockEpoch;
+  /* ifAvailable gives one finite attempt; only one timer/request can be active. */
+  function lockRequestFailed(){if(epoch!==tabLockEpoch)return;tabLockAttempting=false;tabOwnsLock=false;tabLockState='error';clearLockRetryTimer();paintLock()}
+  try{navigator.locks.request(TAB_LOCK,{mode:'exclusive',ifAvailable:true},function(lock){
    if(epoch!==tabLockEpoch)return null;
    tabLockAttempting=false;
    if(document.visibilityState==='hidden'){tabOwnsLock=false;tabLockState='waiting';paintLock();return null}
-   if(!lock){tabOwnsLock=false;tabLockState='waiting';paintLock();return null}
-   if(tabExternalChange){tabOwnsLock=false;tabLockState='conflict';paintLock();return null}
+   if(!lock){tabOwnsLock=false;tabLockState='waiting';paintLock();scheduleLockRetry();return null}
+   if(tabExternalChange){tabOwnsLock=false;tabLockState='conflict';clearLockRetryTimer();paintLock();return null}
    try{reloadPersistedState();tabOwnsLock=true;if(typeof apply==='function')apply();if(typeof menu==='function')menu()}
-   catch(e){tabOwnsLock=false;tabLockState='storage-error';storageFatal=true;paintLock();return null}
+   catch(e){tabOwnsLock=false;tabLockState='storage-error';storageFatal=true;clearLockRetryTimer();paintLock();return null}
    /* Only now, after reread + validation + synchronous render, expose the app. */
-   tabOwnsLock=true;tabLockState='owned';paintLock();
+   tabOwnsLock=true;tabLockState='owned';clearLockRetryTimer();paintLock();
    return new Promise(function(resolve){tabRelease=resolve});
-  }).catch(function(){if(epoch!==tabLockEpoch)return;tabLockAttempting=false;tabOwnsLock=false;tabLockState='error';paintLock()});
+  }).catch(lockRequestFailed)}catch(requestError){lockRequestFailed()}
  }
  lockRetry.addEventListener('click',startTabLock);
- window.addEventListener('storage',function(e){
-  if(typeof e.key!=='string'||e.key.indexOf(PREFIX)!==0)return;
-  var logicalKey=e.key.slice(PREFIX.length);
-  if(['robi-cfg','robi-stars','walace-done','walace-lesson-resume-v1','walace-vocab-review-v1'].indexOf(logicalKey)>=0){tabExternalChange=true;tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='conflict';cancelLeaseTimers();try{stop()}catch(err){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}}
- });
- window.addEventListener('pagehide',function(){tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='waiting';cancelLeaseTimers();try{stop()}catch(e){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}});
- window.addEventListener('pageshow',function(e){if(e.persisted){tabLockEpoch++;tabOwnsLock=false;tabLockState='conflict';paintLock();lockMessage.textContent='Esta aba voltou do cache. Recarregando para reler os dados e obter novo bloqueio…';location.reload()}else if(document.visibilityState==='visible'&&tabLockState==='waiting'){startTabLock()}});
+ function handleLockStorageEvent(e){
+  if(!e)return;
+  var clearedLocalStorage=e.key===null&&e.storageArea===localStorage;
+  if(!clearedLocalStorage&&(typeof e.key!=='string'||e.key.indexOf(PREFIX)!==0))return;
+  var logicalKey=typeof e.key==='string'?e.key.slice(PREFIX.length):'';
+  if(clearedLocalStorage||['robi-cfg','robi-stars','walace-done','walace-lesson-resume-v1','walace-vocab-review-v1'].indexOf(logicalKey)>=0){
+   clearLockRetryTimer();tabExternalChange=true;tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='conflict';cancelLeaseTimers();try{stop()}catch(err){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}
+  }
+ }
+ window.addEventListener('storage',handleLockStorageEvent);
+ window.addEventListener('pagehide',function(){clearLockRetryTimer();tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='waiting';cancelLeaseTimers();try{stop()}catch(e){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}});
+ window.addEventListener('pageshow',function(e){if(e.persisted){clearLockRetryTimer();tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='conflict';paintLock();lockMessage.textContent='Esta aba voltou do cache. Recarregando para reler os dados e obter novo bloqueio…';location.reload()}else if(document.visibilityState==='visible'&&tabLockState==='waiting'){startTabLock()}});
  document.addEventListener('visibilitychange',function(){
-  if(document.visibilityState==='hidden'&&tabOwnsLock){
-   tabOwnsLock=false;tabLockState='waiting';tabLockEpoch++;tabLockAttempting=false;cancelLeaseTimers();
-   try{stop()}catch(e){}try{stopLessonCue()}catch(e){}paintLock();
-   if(tabRelease){var release=tabRelease;tabRelease=null;release()}
+  if(document.visibilityState==='hidden'){
+   clearLockRetryTimer();
+   if(tabLockAttempting){tabLockEpoch++;tabLockAttempting=false;tabLockState='waiting';paintLock()}
+   if(tabOwnsLock){
+    tabOwnsLock=false;tabLockState='waiting';tabLockEpoch++;tabLockAttempting=false;cancelLeaseTimers();
+    try{stop()}catch(e){}try{stopLessonCue()}catch(e){}paintLock();
+    if(tabRelease){var release=tabRelease;tabRelease=null;release()}
+   }
    return;
   }
   if(document.visibilityState==='visible'&&!tabOwnsLock&&tabLockState==='waiting')startTabLock();
