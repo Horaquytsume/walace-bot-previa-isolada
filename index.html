@@ -2307,7 +2307,7 @@ function repeat(w){
   for(var i=0;i<e.results[0].length;i++){
    if(e.results[0][i].transcript.toLowerCase().indexOf(w[0].toLowerCase())>-1)ok=true;
   }
-  if(ok)good("Perfeito! Eu entendi: "+w[0]+".");
+  if(ok)good("Perfeito! Eu entendi: "+w[0]+".","correct");
   else soft(w);
  };
  r.onerror=function(e){
