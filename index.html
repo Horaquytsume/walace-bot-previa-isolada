@@ -1343,60 +1343,96 @@ body[data-motion="none"] .avatar.talk .eq span{height:12px}
 (function(){
 'use strict';
 var $=function(s){return document.querySelector(s)};
-/* Lock exclusivo mantido durante toda a vida desta aba. Sem Web Locks: somente leitura.
-   localStorage não oferece CAS; nunca se usa read-compare-write como se fosse atômico. */
-var TAB_LOCK='walace-bot-previa-isolada-storage-exclusive-20261209-v1',tabOwnsLock=false,tabLockState='waiting',tabExternalChange=false,tabRelease=null,tabLockEpoch=0,storageFatal=false;
-var lockNotice=document.getElementById('tabLockNotice'),lockMessage=document.getElementById('tabLockMessage');
-function paintLock(){if(!lockNotice)return;lockNotice.hidden=tabOwnsLock;var app=document.querySelector('main');if(app){app.inert=!tabOwnsLock;app.setAttribute('aria-hidden',tabOwnsLock?'false':'true')}lockMessage.textContent=tabLockState==='storage-error'?'Falha ao restaurar os dados após erro no reset. Edição bloqueada nesta aba; recarregue apenas para conferir/recuperar os dados salvos. Não há garantia de que o armazenamento esteja íntegro.':tabLockState==='waiting'?'Aguardando outra aba liberar o uso. Esta tela está em somente leitura.':tabLockState==='unsupported'?'Este navegador não oferece Web Locks. Alterações, restauração e exportação estão bloqueadas para proteger seus dados.':tabLockState==='conflict'?'Foi detectada uma gravação externa/aba antiga. Esta sessão foi bloqueada; recarregue a página para conferir os dados.':'Não foi possível obter o bloqueio seguro. Esta sessão está em somente leitura.'}
-function requireTabLock(){if(storageFatal||!tabOwnsLock)throw Error(storageFatal?'Gravação bloqueada após falha de recuperação; recarregue para conferir os dados.':'Gravação bloqueada: esta aba não detém o bloqueio exclusivo.')}
-/* Intercepta TODAS as APIs de gravação Storage usadas pelo app, reset, revisão, retomada e backup. */
-var nativeStorage={set:Storage.prototype.setItem,remove:Storage.prototype.removeItem,clear:Storage.prototype.clear};
-try{
- Storage.prototype.setItem=function(k,v){if(this===localStorage)requireTabLock();return nativeStorage.set.call(this,k,v)};
- Storage.prototype.removeItem=function(k){if(this===localStorage)requireTabLock();return nativeStorage.remove.call(this,k)};
- Storage.prototype.clear=function(){if(this===localStorage)requireTabLock();return nativeStorage.clear.call(this)};
-}catch(lockPatchError){tabLockState='error';paintLock();throw lockPatchError}
-function reloadPersistedState(){
- var raw=localStorage.getItem('robi-cfg'),fresh={rate:.8,motion:'full',theme:'auto',easy:false,big:false,voice:true,sfx:true,naturalVoice:true,vname:''};
- if(raw){var c=JSON.parse(raw);if(!c||typeof c!=='object'||Array.isArray(c))throw Error('Configuração salva inválida');Object.assign(fresh,c)}
- fresh.rate=(isFinite(+fresh.rate)&&+fresh.rate>=.5&&+fresh.rate<=1)?Math.round(+fresh.rate*10)/10:.8;
- if(['full','soft','none'].indexOf(fresh.motion)<0)fresh.motion='full';if(['auto','light','dark'].indexOf(fresh.theme)<0)fresh.theme='auto';
- fresh.easy=!!fresh.easy;fresh.big=!!fresh.big;fresh.voice=fresh.voice!==false;fresh.sfx=fresh.sfx!==false;fresh.naturalVoice=fresh.naturalVoice!==false;
- var ns=+localStorage.getItem('robi-stars');var nd=JSON.parse(localStorage.getItem('walace-done')||'{}');
- if(!nd||typeof nd!=='object'||Array.isArray(nd))throw Error('Progresso salvo inválido');Object.keys(nd).forEach(function(k){if(!LESSONS.some(function(l){return l.t===k})||typeof nd[k]!=='boolean')throw Error('Progresso salvo inválido')});
- cfg=fresh;stars=isFinite(ns)&&ns>=0?Math.floor(ns):0;doneLessons=nd;
- reviewData={};reviewStorageOK=true;var rr=localStorage.getItem('walace-vocab-review-v1');if(rr){var rv=JSON.parse(rr);if(!rv||rv.version!==1||!rv.words||typeof rv.words!=='object'||Array.isArray(rv.words))throw Error('Revisão salva inválida');if(Object.keys(rv.words).length>REVIEW_MAX_RECORDS)throw Error('Revisão excede o limite');Object.keys(rv.words).forEach(function(k){if(!validReviewRecord(rv.words[k]))throw Error('Registro de revisão inválido')});reviewData=rv.words;reviewStorageOK=true}else{reviewData={};reviewStorageOK=true}var resumeRaw=localStorage.getItem('walace-lesson-resume-v1');if(resumeRaw&&!readResume())throw Error('Retomada salva inválida');
-}
-function startTabLock(){
- if(storageFatal){tabOwnsLock=false;tabLockState='storage-error';paintLock();return}
- if(tabLockState==='error'){paintLock();return}
- if(!navigator.locks||typeof navigator.locks.request!=='function'){tabLockState='unsupported';paintLock();return}
- tabLockState='waiting';paintLock();var epoch=tabLockEpoch;
- navigator.locks.request(TAB_LOCK,{mode:'exclusive'},function(lock){
-  if(epoch!==tabLockEpoch)return;
-  if(!lock||tabExternalChange){tabLockState='conflict';paintLock();return}
-  try{reloadPersistedState()}catch(e){tabLockState='conflict';paintLock();return}
-  tabOwnsLock=true;tabLockState='owned';paintLock();
-  try{if(typeof apply==='function')apply();if(typeof menu==='function')menu()}catch(e){/* UI refresh failure must not affect stored values. */}
-  return new Promise(function(resolve){tabRelease=resolve});
- }).catch(function(){if(epoch!==tabLockEpoch)return;tabOwnsLock=false;tabLockState=tabExternalChange?'conflict':'error';paintLock()});
-}
-window.addEventListener('storage',function(e){
- /* Storage events carry physical keys. Only this preview's namespace is actionable;
-    the original site's keys (and unrelated storage) must never affect this tab. */
- if(typeof e.key!=='string'||e.key.indexOf(PREFIX)!==0)return;
- var logicalKey=e.key.slice(PREFIX.length);
- if(['robi-cfg','robi-stars','walace-done','walace-lesson-resume-v1','walace-vocab-review-v1'].indexOf(logicalKey)>=0){tabExternalChange=true;tabOwnsLock=false;tabLockState='conflict';paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}}
-});
-window.addEventListener('pagehide',function(){tabLockEpoch++;tabOwnsLock=false;tabLockState='waiting';paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}});
-window.addEventListener('pageshow',function(e){if(e.persisted){tabOwnsLock=false;tabLockState='conflict';paintLock();lockMessage.textContent='Esta aba voltou do cache. Recarregando para reler os dados e obter novo bloqueio…';location.reload()}});
-document.addEventListener('click',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
-document.addEventListener('input',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
-document.addEventListener('change',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
-document.addEventListener('keydown',function(e){if(!tabOwnsLock&&e.target.closest&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
-
-
-/* Core DOM references declared up front */
+/* Lock seguro de sessão. Não liberar ao ficar oculta: callbacks assíncronos da lição
+   podem sobreviver à troca de aba e gravar depois; só pagehide encerra a sessão.
+   Web Locks é o único árbitro; localStorage não tem CAS. */
+ var TAB_LOCK='walace-bot-previa-isolada-storage-exclusive-20261209-v1',tabOwnsLock=false,tabLockState='waiting',tabExternalChange=false,tabRelease=null,tabLockEpoch=0,tabLockAttempting=false,storageFatal=false;
+ var lockNotice=document.getElementById('tabLockNotice'),lockMessage=document.getElementById('tabLockMessage');
+ var lockRetry=document.createElement('button');lockRetry.type='button';lockRetry.textContent='Tentar novamente';lockRetry.style.cssText='display:block;margin:14px auto 0;padding:10px 18px;font:inherit;font-weight:700;border-radius:10px;cursor:pointer';
+ if(lockNotice)lockNotice.querySelector('div').appendChild(lockRetry);
+ function paintLock(){
+  if(!lockNotice)return;
+  lockNotice.hidden=tabOwnsLock;
+  var app=document.querySelector('main');if(app){app.inert=!tabOwnsLock;app.setAttribute('aria-hidden',tabOwnsLock?'false':'true')}
+  lockMessage.textContent=tabLockState==='owned'?'Bloqueio exclusivo ativo; esta aba pode ser usada com segurança.':tabLockState==='storage-error'?'Não foi possível validar todos os dados salvos. Edição bloqueada para preservar o progresso; corrija o armazenamento antes de tentar novamente.':tabLockState==='waiting'?'Outra aba está usando os dados. Esta tela permanece em somente leitura; feche a outra aba ou tente novamente.':tabLockState==='unsupported'?'Este navegador não oferece Web Locks. Edição e gravação estão bloqueadas para proteger seus dados.':tabLockState==='conflict'?'Foi detectada uma gravação externa/aba antiga. Esta sessão foi bloqueada; feche outras versões e recarregue para conferir.':'Não foi possível obter o bloqueio seguro. Esta sessão está em somente leitura.';
+  lockRetry.hidden=!(tabLockState==='waiting'||tabLockState==='error')||tabLockAttempting;
+ }
+ function requireTabLock(){if(storageFatal||!tabOwnsLock)throw Error(storageFatal?'Gravação bloqueada após falha de validação; confira os dados salvos.':'Gravação bloqueada: esta aba não detém o bloqueio exclusivo.')}
+ /* Intercepta todas as APIs Storage mutáveis usadas pelo app. */
+ var nativeStorage={set:Storage.prototype.setItem,remove:Storage.prototype.removeItem,clear:Storage.prototype.clear};
+ /* Lease-scoped timer fences: stale tab callbacks cannot survive lock release. */
+ var nativeTimers={setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),raf:window.requestAnimationFrame&&window.requestAnimationFrame.bind(window),caf:window.cancelAnimationFrame&&window.cancelAnimationFrame.bind(window)},leaseTimers=new Map();
+ function cancelLeaseTimers(){leaseTimers.forEach(function(kind,id){try{if(kind==='interval')nativeTimers.clearInterval(id);else if(kind==='raf'&&nativeTimers.caf)nativeTimers.caf(id);else nativeTimers.clearTimeout(id)}catch(e){}});leaseTimers.clear()}
+ window.setTimeout=function(fn,ms){if(typeof fn!=='function')return nativeTimers.setTimeout(fn,ms);var epoch=tabLockEpoch,id;id=nativeTimers.setTimeout(function(){leaseTimers.delete(id);if(tabOwnsLock&&epoch===tabLockEpoch)fn.apply(this,Array.prototype.slice.call(arguments))},ms);leaseTimers.set(id,'timeout');return id};
+ window.clearTimeout=function(id){leaseTimers.delete(id);return nativeTimers.clearTimeout(id)};
+ window.setInterval=function(fn,ms){if(typeof fn!=='function')return nativeTimers.setInterval(fn,ms);var epoch=tabLockEpoch,id;id=nativeTimers.setInterval(function(){if(tabOwnsLock&&epoch===tabLockEpoch)fn.apply(this,Array.prototype.slice.call(arguments))},ms);leaseTimers.set(id,'interval');return id};
+ window.clearInterval=function(id){leaseTimers.delete(id);return nativeTimers.clearInterval(id)};
+ if(nativeTimers.raf)window.requestAnimationFrame=function(fn){var epoch=tabLockEpoch,id;id=nativeTimers.raf(function(ts){leaseTimers.delete(id);if(tabOwnsLock&&epoch===tabLockEpoch)fn(ts)});leaseTimers.set(id,'raf');return id};
+ if(nativeTimers.caf)window.cancelAnimationFrame=function(id){leaseTimers.delete(id);return nativeTimers.caf(id)};
+ try{
+  Storage.prototype.setItem=function(k,v){if(this===localStorage)requireTabLock();return nativeStorage.set.call(this,k,v)};
+  Storage.prototype.removeItem=function(k){if(this===localStorage)requireTabLock();return nativeStorage.remove.call(this,k)};
+  Storage.prototype.clear=function(){if(this===localStorage)requireTabLock();return nativeStorage.clear.call(this)};
+ }catch(lockPatchError){tabLockState='error';paintLock();throw lockPatchError}
+ function reloadPersistedState(){
+  /* Stage and validate every persisted record before changing live model state. */
+  var raw=localStorage.getItem('robi-cfg'),fresh={rate:.8,motion:'full',theme:'auto',easy:false,big:false,voice:true,sfx:true,naturalVoice:true,vname:''};
+  if(raw){var c=JSON.parse(raw);if(!c||typeof c!=='object'||Array.isArray(c))throw Error('Configuração salva inválida');var allowed={rate:1,motion:1,theme:1,easy:1,big:1,voice:1,sfx:1,naturalVoice:1,vname:1};Object.keys(c).forEach(function(k){if(!allowed[k])throw Error('Campo de configuração desconhecido');if(k==='rate'&&(typeof c[k]!=='number'||!Number.isFinite(c[k])||c[k]<.5||c[k]>1||Math.round(c[k]*10)!==c[k]*10))throw Error('Velocidade salva inválida');if(k==='motion'&&['full','soft','none'].indexOf(c[k])<0)throw Error('Movimento salvo inválido');if(k==='theme'&&['auto','light','dark'].indexOf(c[k])<0)throw Error('Tema salvo inválido');if(['easy','big','voice','sfx','naturalVoice'].indexOf(k)>=0&&typeof c[k]!=='boolean')throw Error('Preferência salva inválida');if(k==='vname'&&(typeof c[k]!=='string'||c[k].length>200||/[\u0000-\u001f\u007f]/.test(c[k])))throw Error('Nome de voz salvo inválido')});Object.assign(fresh,c);motionExplicit=Object.prototype.hasOwnProperty.call(c,'motion')}
+  fresh.rate=(isFinite(+fresh.rate)&&+fresh.rate>=.5&&+fresh.rate<=1)?Math.round(+fresh.rate*10)/10:.8;
+  if(['full','soft','none'].indexOf(fresh.motion)<0)fresh.motion='full';if(['auto','light','dark'].indexOf(fresh.theme)<0)fresh.theme='auto';
+  fresh.easy=!!fresh.easy;fresh.big=!!fresh.big;fresh.voice=fresh.voice!==false;fresh.sfx=fresh.sfx!==false;fresh.naturalVoice=fresh.naturalVoice!==false;
+  var starsRaw=localStorage.getItem('robi-stars'),nextStars=0;
+  if(starsRaw!==null){if(typeof starsRaw!=='string'||!/^\d+$/.test(starsRaw)||!Number.isSafeInteger(Number(starsRaw)))throw Error('Estrelas salvas inválidas; dados preservados.');nextStars=Number(starsRaw)}
+  var nd=JSON.parse(localStorage.getItem('walace-done')||'{}');
+  if(!nd||typeof nd!=='object'||Array.isArray(nd))throw Error('Progresso salvo inválido');Object.keys(nd).forEach(function(k){if(!LESSONS.some(function(l){return l.t===k})||typeof nd[k]!=='boolean')throw Error('Progresso salvo inválido')});
+  var nextReview={},rr=localStorage.getItem('walace-vocab-review-v1');if(rr){var rv=JSON.parse(rr);if(!rv||rv.version!==1||!rv.words||typeof rv.words!=='object'||Array.isArray(rv.words))throw Error('Revisão salva inválida');if(Object.keys(rv.words).length>REVIEW_MAX_RECORDS)throw Error('Revisão excede o limite');Object.keys(rv.words).forEach(function(k){if(!validReviewRecord(rv.words[k]))throw Error('Registro de revisão inválido')});nextReview=rv.words}
+  var resumeRaw=localStorage.getItem('walace-lesson-resume-v1');if(resumeRaw&&!readResume())throw Error('Retomada salva inválida');
+  cfg=fresh;stars=nextStars;doneLessons=nd;reviewData=nextReview;reviewStorageOK=true;
+ }
+ function startTabLock(){
+  if(storageFatal){tabOwnsLock=false;tabLockState='storage-error';paintLock();return}
+  if(tabExternalChange){tabOwnsLock=false;tabLockState='conflict';paintLock();return}
+  if(!navigator.locks||typeof navigator.locks.request!=='function'){tabOwnsLock=false;tabLockState='unsupported';paintLock();return}
+  if(document.visibilityState==='hidden'||tabLockAttempting||tabOwnsLock)return;
+  tabLockState='waiting';tabLockAttempting=true;paintLock();var epoch=++tabLockEpoch;
+  /* ifAvailable gives a finite attempt instead of leaving an unbounded queued request. */
+  navigator.locks.request(TAB_LOCK,{mode:'exclusive',ifAvailable:true},function(lock){
+   if(epoch!==tabLockEpoch)return null;
+   tabLockAttempting=false;
+   if(document.visibilityState==='hidden'){tabOwnsLock=false;tabLockState='waiting';paintLock();return null}
+   if(!lock){tabOwnsLock=false;tabLockState='waiting';paintLock();return null}
+   if(tabExternalChange){tabOwnsLock=false;tabLockState='conflict';paintLock();return null}
+   try{reloadPersistedState();tabOwnsLock=true;if(typeof apply==='function')apply();if(typeof menu==='function')menu()}
+   catch(e){tabOwnsLock=false;tabLockState='storage-error';storageFatal=true;paintLock();return null}
+   /* Only now, after reread + validation + synchronous render, expose the app. */
+   tabOwnsLock=true;tabLockState='owned';paintLock();
+   return new Promise(function(resolve){tabRelease=resolve});
+  }).catch(function(){if(epoch!==tabLockEpoch)return;tabLockAttempting=false;tabOwnsLock=false;tabLockState='error';paintLock()});
+ }
+ lockRetry.addEventListener('click',startTabLock);
+ window.addEventListener('storage',function(e){
+  if(typeof e.key!=='string'||e.key.indexOf(PREFIX)!==0)return;
+  var logicalKey=e.key.slice(PREFIX.length);
+  if(['robi-cfg','robi-stars','walace-done','walace-lesson-resume-v1','walace-vocab-review-v1'].indexOf(logicalKey)>=0){tabExternalChange=true;tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='conflict';cancelLeaseTimers();try{stop()}catch(err){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}}
+ });
+ window.addEventListener('pagehide',function(){tabLockEpoch++;tabLockAttempting=false;tabOwnsLock=false;tabLockState='waiting';cancelLeaseTimers();try{stop()}catch(e){}paintLock();if(tabRelease){var r=tabRelease;tabRelease=null;r()}});
+ window.addEventListener('pageshow',function(e){if(e.persisted){tabLockEpoch++;tabOwnsLock=false;tabLockState='conflict';paintLock();lockMessage.textContent='Esta aba voltou do cache. Recarregando para reler os dados e obter novo bloqueio…';location.reload()}else if(document.visibilityState==='visible'&&tabLockState==='waiting'){startTabLock()}});
+ document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='hidden'&&tabOwnsLock){
+   tabOwnsLock=false;tabLockState='waiting';tabLockEpoch++;tabLockAttempting=false;cancelLeaseTimers();
+   try{stop()}catch(e){}try{stopLessonCue()}catch(e){}paintLock();
+   if(tabRelease){var release=tabRelease;tabRelease=null;release()}
+   return;
+  }
+  if(document.visibilityState==='visible'&&!tabOwnsLock&&tabLockState==='waiting')startTabLock();
+ });
+ document.addEventListener('click',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
+ document.addEventListener('input',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
+ document.addEventListener('change',function(e){if(!tabOwnsLock&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
+ document.addEventListener('keydown',function(e){if(!tabOwnsLock&&e.target.closest&&e.target.closest('main')){e.preventDefault();e.stopImmediatePropagation()}},true);
+ 
+ 
+ /* Core DOM references declared up front */
 var stageEl=$("#stage"),avatarWrap=$("#avatarWrap"),robot=$("#robot"),moodBadge=$("#moodBadge"),bub=$("#bub"),view=$("#view");
 var lbar=$("#lbar"),lname=$("#lname"),stepsEl=$("#steps"),barw=$("#barw"),barEl=$("#bar");
 var footInfo=$("#footInfo"),doneSummary=$("#doneSummary"),qAudio=$("#qAudio"),stepAnnouncement=$("#stepAnnouncement");
@@ -1433,7 +1469,7 @@ function drainLessonCueSpeech(){
  if(lessonCueAudio||lessonCueSpeechBusy||!lessonCueSpeechQueue.length)return;
  var item=lessonCueSpeechQueue.shift(),run=lessonCueSpeechRun;lessonCueSpeechBusy=true;lessonCueSpeechActive=item;
  function finished(){if(run!==lessonCueSpeechRun)return;lessonCueSpeechBusy=false;lessonCueSpeechActive=null;item.resolve();drainLessonCueSpeech()}
- sayNow(item.text,item.rate).then(finished,finished);
+ var runEpoch=tabLockEpoch;sayNow(item.text,item.rate).then(function(){if(tabOwnsLock&&runEpoch===tabLockEpoch)finished()},function(){if(tabOwnsLock&&runEpoch===tabLockEpoch)finished()});
 }
 function cancelLessonCueSpeech(){
  var active=lessonCueSpeechActive;lessonCueSpeechRun++;lessonCueSpeechActive=null;lessonCueSpeechBusy=false;
@@ -1448,7 +1484,7 @@ function playLessonCue(kind){
   function finish(failed){if(finished||token!==lessonCueToken||lessonCueAudio!==media)return;finished=true;clearTimeout(lessonCueTimer);lessonCueTimer=null;media.onended=null;media.onerror=null;if(failed){try{media.pause()}catch(e){}sts("Áudio didático indisponível; usando a pronúncia falada.")}lessonCueAudio=null;drainLessonCueSpeech()}
   media.onended=function(){finish(false)};media.onerror=function(){finish(true)};
   lessonCueTimer=setTimeout(function(){finish(true)},8000);
-  var pending=media.play();if(pending&&typeof pending.catch==="function")pending.catch(function(){finish(true)});
+  var pending=media.play();if(pending&&typeof pending.catch==="function"){var cueEpoch=tabLockEpoch;pending.catch(function(){if(tabOwnsLock&&cueEpoch===tabLockEpoch)finish(true)})}
   return true;
  }catch(e){lessonCueAudio=null;sts("Áudio didático indisponível; usando a pronúncia falada.");drainLessonCueSpeech();return false}
 }
@@ -1462,27 +1498,7 @@ function cancelSpeechForLessonCue(){
 var cfg={rate:.8,motion:"full",theme:"auto",easy:false,big:false,voice:true,sfx:true,naturalVoice:true,vname:""};
 var motionExplicit=false;
 var stars=0,doneLessons={};
-try{
- var rawCfg=JSON.parse(localStorage.getItem("robi-cfg")||"{}");
- if(rawCfg&&typeof rawCfg==="object"){
-  motionExplicit=Object.prototype.hasOwnProperty.call(rawCfg,"motion");
-  Object.assign(cfg,rawCfg);
- }
- var rNum=+cfg.rate;
- cfg.rate=(isFinite(rNum)&&rNum>=0.5&&rNum<=1)?Math.round(rNum*10)/10:0.8;
- if(["full","soft","none"].indexOf(cfg.motion)<0)cfg.motion="full";
- if(["auto","light","dark"].indexOf(cfg.theme)<0)cfg.theme="auto";
- cfg.easy=!!cfg.easy;
- cfg.big=!!cfg.big;
- cfg.voice=cfg.voice!==false;
- cfg.sfx=cfg.sfx!==false;
- cfg.naturalVoice=cfg.naturalVoice!==false;
-
- var stNum=+localStorage.getItem("robi-stars");
- stars=(isFinite(stNum)&&stNum>=0)?Math.floor(stNum):0;
- var rawDone=JSON.parse(localStorage.getItem("walace-done")||"{}");
- if(rawDone&&typeof rawDone==="object")doneLessons=rawDone;
-}catch(e){}
+/* Persisted state is loaded and rendered only while holding the exclusive lock. */
 
 function save(){
  try{
@@ -1589,7 +1605,7 @@ if(avatarWrap){
    MULTI-POSE GESTURING, HAND-ON-HEAD ERROR & LIP-SYNC ENGINE
    =========================================================== */
 var voice=null,SS=window.speechSynthesis,SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-var AC=null,activeRec=null,startTimer=null,speechToken=0,speechTimers=[],audioUnlocked=false,mp3Played=false,sfxPlayed=false,ttsPlayed=false;
+var AC=null,activeRec=null,recognitionGeneration=0,startTimer=null,speechToken=0,speechTimers=[],audioUnlocked=false,mp3Played=false,sfxPlayed=false,ttsPlayed=false;
 var lastSpoken="";
 
 function clearSpeechTimers(){
@@ -1837,6 +1853,7 @@ document.addEventListener("touchstart",function(){ac()},{passive:true});
 function stop(preserveLessonCue){
  if(!preserveLessonCue)stopLessonCue();
  isListening=false;
+ recognitionGeneration++;
  speechToken++;
  clearTimeout(startTimer);startTimer=null;
  clearSpeechTimers();
@@ -1881,7 +1898,7 @@ function sayCard(d,it,rate){
  var parts=d.speak==="a"?[it[0]]:d.speak==="b"?[it[1]]:[it[0],it[1]];
  parts=parts.map(function(part){return String(part).replace(/\s*·\s*/g,". ").trim()}).filter(Boolean);
  var i=0;
- function next(){if(i>=parts.length)return Promise.resolve();return say(parts[i++],rate).then(next)}
+ function next(){if(i>=parts.length)return Promise.resolve();var runEpoch=tabLockEpoch;return say(parts[i++],rate).then(function(){if(tabOwnsLock&&runEpoch===tabLockEpoch)return next()})}
  return next();
 }
 
@@ -2298,10 +2315,12 @@ function repeat(w){
  stop();
  var r=new SR();
  activeRec=r;
- var recDone=false;
+ var recDone=false,recToken=++recognitionGeneration,recLockEpoch=tabLockEpoch;
+ function currentRecognition(){return recToken===recognitionGeneration&&recLockEpoch===tabLockEpoch&&tabOwnsLock&&activeRec===r}
  r.lang="en-US";r.maxAlternatives=3;
  mood("think");talk("Estou ouvindo… pode falar com calma.");
  r.onresult=function(e){
+  if(!currentRecognition())return;
   recDone=true;activeRec=null;isListening=false;
   var ok=false;
   for(var i=0;i<e.results[0].length;i++){
@@ -2311,17 +2330,18 @@ function repeat(w){
   else soft(w);
  };
  r.onerror=function(e){
-  if(recDone)return;
+  if(!currentRecognition()||recDone)return;
   recDone=true;activeRec=null;isListening=false;
   mood("");syncPose();
   var msg=e&&e.error==="not-allowed"?"O microfone não foi autorizado. Você pode seguir ou tentar de novo nas permissões do navegador.":e&&e.error==="no-speech"?"Não detectei fala desta vez. Tudo bem: tente de novo ou siga em frente.":"O reconhecimento de fala falhou. Você pode seguir ou tentar de novo.";
   talk(msg);
  };
  r.onend=function(){
-  if(activeRec===r)activeRec=null;
+  if(!currentRecognition())return;
+  activeRec=null;
   if(!recDone){recDone=true;isListening=false;mood("");syncPose();talk("A escuta terminou sem uma resposta. Você pode tentar novamente ou seguir em frente.")}
  };
- try{r.start();isListening=true;syncPose()}catch(e){recDone=true;activeRec=null;isListening=false;mood("");syncPose();talk("Não foi possível iniciar o microfone. Você pode seguir em frente ou tentar de novo.")}
+ try{r.start();if(currentRecognition()){isListening=true;syncPose()}}catch(e){if(currentRecognition()){recDone=true;recognitionGeneration++;activeRec=null;isListening=false;mood("");syncPose();talk("Não foi possível iniciar o microfone. Você pode seguir em frente ou tentar de novo.")}}
 }
 
 function quiz(w,rev){
@@ -2557,7 +2577,7 @@ EX.d=function(s){
    var line=s.l[idx++][1];
    var p=say(line);
    curTok=speechToken;
-   p.then(function(){if(speechToken===curTok)nextLine()});
+   var lineEpoch=tabLockEpoch;p.then(function(){if(tabOwnsLock&&lineEpoch===tabLockEpoch&&speechToken===curTok)nextLine()});
   }
   nextLine();
  };
@@ -2810,10 +2830,7 @@ document.addEventListener("keydown",function(e){
 window.addEventListener("resize",resizeFx);
 window.addEventListener("pagehide",function(){stopLessonCue()});
 
-/* Safe Bootstrap */
-resizeFx();
-apply();
-menu();
+/* Safe Bootstrap: no stale-state UI or activity before exclusive lock acquisition. */
 startTabLock();
 
 function renderBackup(){stop();L=null;mood("");hideLessonChrome();setTab("backup");footInfo.textContent="Backups indisponíveis nesta prévia";view.innerHTML="<section class=\"card backup-panel\"><h2>Backups indisponíveis</h2><p>Exportação e restauração estão desativadas nesta prévia experimental.</p><p>Os dados de teste ficam separados; não use dados reais.</p></section>";return;view.innerHTML=`<div class="backup-panel"><span class="tag">Ferramenta local e offline</span><h2 style="margin:8px 0">Backup de configurações e progresso</h2><p>Exporte uma cópia JSON ou restaure dados de um arquivo previamente exportado. Esta ferramenta não envia dados pela internet.</p><section class="backup-card"><h2>O que o backup inclui</h2><ul><li>Preferências (<code>robi-cfg</code>), estrelas e lições (<code>robi-stars</code>, <code>walace-done</code>).</li><li>Retomada da lição (<code>walace-lesson-resume-v1</code>).</li><li>Revisão inteligente (<code>walace-vocab-review-v1</code>), quando existir.</li></ul><p class="backup-note backup-warn"><strong>Restauração substitui</strong> somente chaves listadas no arquivo. Confira o preview; confirmação obrigatória. O arquivo pode conter seu progresso.</p></section><section class="backup-card"><h2>Exportar</h2><p>Cria um arquivo versionado com os dados reconhecidos salvos neste navegador.</p><button type="button" class="p" id="exportBtn">⬇️ Baixar backup JSON</button></section><section class="backup-card"><h2>Importar e restaurar</h2><p>O arquivo é validado e não executado. Limite: 1 MiB.</p><div class="backup-row"><label class="backup-file">📂 Escolher arquivo JSON <input id="fileInput" type="file" accept=".json,application/json"></label><button type="button" id="cancelBtn" class="soft" disabled>Cancelar preview</button></div><div id="preview" class="backup-card" aria-live="polite" hidden><h2>Preview da restauração</h2><p id="previewInfo"></p><dl id="previewList"></dl><p class="backup-note backup-warn">Mudanças desde o preview bloqueiam a restauração.</p><button type="button" class="danger" id="restoreBtn" disabled>Confirmar substituição</button></div><p id="status" role="status" aria-live="polite"></p></section><footer>Uso local. A gravação é verificada e tenta restaurar valores anteriores em caso de falha.</footer></div>`;initWalaceBackup()}
